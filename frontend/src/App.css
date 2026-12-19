@@ -1,0 +1,7 @@
+/* App-level overrides — keep minimal, all design tokens live in index.css */
+
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
