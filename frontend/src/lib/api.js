@@ -75,6 +75,14 @@ export async function analyzeFrames(videoId, token) {
   });
 }
 
+export async function generateGuide(videoId, force = false, token) {
+  const qs = force ? "?force=true" : "";
+  return request(`${CHATBOT_BASE}/videos/${encodeURIComponent(videoId)}/guide${qs}`, {
+    method: "POST",
+    headers: authHeader(token),
+  });
+}
+
 // ── Vidoraa Upload API ─────────────────────────────────────────────────────
 
 /**

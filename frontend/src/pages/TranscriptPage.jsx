@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { getTranscript, sendChat, analyzeFrames } from "../lib/api";
+import { getTranscript, sendChat, analyzeFrames, generateGuide } from "../lib/api";
 import { useToast } from "../components/Toast";
 import {
   FileText, Search, Download, ChevronRight, Loader, AlertCircle,
   Snowflake, MessageSquare, X, Send, Sparkles, Image as ImageIcon,
-  Globe, RefreshCw, Clock
+  Globe, RefreshCw, Clock, BookOpen, CheckCircle2, Lightbulb
 } from "lucide-react";
 
 function formatTimestamp(secStr) {
@@ -35,8 +35,132 @@ function WordTimestamp({ item }) {
   );
 }
 
-function TranscriptBlock({ data }) {
-  const [view, setView] = useState("plain"); // plain | detailed | raw
+function BeginnerGuideView({ guide, loading, onRegenerate }) {
+  if (loading && !guide) {
+    return (
+      <div style={{ padding: "36px 20px", textAlign: "center", color: "var(--text-secondary)" }}>
+        <Loader size={28} color="var(--gold)" style={{ animation: "spin 1s linear infinite", marginBottom: 12 }} />
+        <p style={{ fontSize: 14, fontWeight: 600 }}>Creating your beginner-friendly step-by-step guide…</p>
+        <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+          Turning the transcript into simple instructions for a first-timer
+        </p>
+      </div>
+    );
+  }
+
+  if (!guide) {
+    return (
+      <div style={{ padding: "36px 20px", textAlign: "center", color: "var(--text-muted)" }}>
+        <BookOpen size={32} style={{ opacity: 0.4, marginBottom: 10 }} />
+        <p style={{ fontSize: 13, marginBottom: 14 }}>Generate an easy-to-follow beginner guide from this transcript.</p>
+        <button className="btn btn-gold btn-sm" onClick={() => onRegenerate(false)}>
+          <Sparkles size={14} /> Generate Beginner Guide
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h3 style={{ fontSize: 18, fontWeight: 800, color: "var(--snow)", marginBottom: 6 }}>
+            {guide.title || "Beginner Step-by-Step Guide"}
+          </h3>
+          {guide.overview && (
+            <p style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.6 }}>{guide.overview}</p>
+          )}
+        </div>
+        <button className="btn btn-ghost btn-sm" onClick={() => onRegenerate(true)} disabled={loading}>
+          <RefreshCw size={12} style={loading ? { animation: "spin 1s linear infinite" } : {}} /> {loading ? "Updating…" : "Regenerate"}
+        </button>
+      </div>
+
+      {Array.isArray(guide.prerequisites) && guide.prerequisites.length > 0 && (
+        <div style={{ background: "var(--night)", border: "1px solid var(--border-soft)", borderRadius: "var(--radius)", padding: "14px 18px" }}>
+          <p style={{ fontSize: 12, fontWeight: 700, color: "var(--gold)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 10 }}>
+            What You&apos;ll Need
+          </p>
+          <ul style={{ listStyle: "none", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 8 }}>
+            {guide.prerequisites.map((item, idx) => (
+              <li key={idx} style={{ fontSize: 13, color: "var(--text-primary)", display: "flex", alignItems: "flex-start", gap: 8 }}>
+                <CheckCircle2 size={14} color="var(--pine-light)" style={{ flexShrink: 0, marginTop: 3 }} />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {Array.isArray(guide.steps) && guide.steps.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <p style={{ fontSize: 12, fontWeight: 700, color: "var(--frost)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            Step-by-Step Instructions
+          </p>
+          {guide.steps.map((st, idx) => (
+            <div
+              key={idx}
+              style={{
+                background: "var(--night)",
+                border: "1px solid var(--border-soft)",
+                borderRadius: "var(--radius)",
+                padding: "14px 18px",
+                display: "flex",
+                gap: 14,
+                alignItems: "flex-start",
+              }}
+            >
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: "50%",
+                  background: "rgba(240,192,64,0.16)",
+                  border: "1px solid rgba(240,192,64,0.4)",
+                  color: "var(--gold)",
+                  fontSize: 12,
+                  fontWeight: 800,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                {st.step_number || idx + 1}
+              </div>
+              <div style={{ flex: 1 }}>
+                {st.title && <p style={{ fontSize: 14, fontWeight: 700, color: "var(--snow)", marginBottom: 4 }}>{st.title}</p>}
+                <p style={{ fontSize: 13, color: "var(--text-primary)", lineHeight: 1.65 }}>{st.instruction}</p>
+                {st.tip && (
+                  <p style={{ fontSize: 12, color: "var(--frost)", marginTop: 6, display: "flex", alignItems: "flex-start", gap: 6 }}>
+                    <Lightbulb size={13} color="var(--gold)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{st.tip}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {Array.isArray(guide.beginner_tips) && guide.beginner_tips.length > 0 && (
+        <div style={{ background: "rgba(30, 107, 64, 0.14)", border: "1px solid rgba(39, 174, 96, 0.3)", borderRadius: "var(--radius)", padding: "14px 18px" }}>
+          <p style={{ fontSize: 12, fontWeight: 700, color: "var(--pine-light)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
+            Beginner Tips
+          </p>
+          <ul style={{ paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
+            {guide.beginner_tips.map((tip, idx) => (
+              <li key={idx} style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55 }}>{tip}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TranscriptBlock({ data, guide, guideLoading, onRegenerateGuide }) {
+  const [view, setView] = useState("guide"); // guide | plain | detailed | raw
 
   if (!data || !data.results) return null;
 
@@ -49,17 +173,25 @@ function TranscriptBlock({ data }) {
   const items = data?.results?.items || [];
   const words = items.filter(i => i.type === "pronunciation");
 
+  const tabs = [
+    { id: "guide", label: "AI Beginner Guide" },
+    { id: "plain", label: "Transcript" },
+    { id: "detailed", label: "Word Timestamps" },
+    { id: "raw", label: "Raw JSON" },
+  ];
+
   return (
     <div>
       {/* View toggle */}
       <div style={{ display: "flex", gap: 8, marginBottom: 18, flexWrap: "wrap" }}>
-        {["plain", "detailed", "raw"].map(v => (
+        {tabs.map(t => (
           <button
-            key={v}
-            className={`btn btn-sm ${view === v ? "btn-primary" : "btn-ghost"}`}
-            onClick={() => setView(v)}
+            key={t.id}
+            className={`btn btn-sm ${view === t.id ? (t.id === "guide" ? "btn-gold" : "btn-primary") : "btn-ghost"}`}
+            onClick={() => setView(t.id)}
           >
-            {v.charAt(0).toUpperCase() + v.slice(1)}
+            {t.id === "guide" && <Sparkles size={12} />}
+            {t.label}
           </button>
         ))}
         <button
@@ -74,6 +206,10 @@ function TranscriptBlock({ data }) {
           <Download size={14} /> Download
         </button>
       </div>
+
+      {view === "guide" && (
+        <BeginnerGuideView guide={guide} loading={guideLoading} onRegenerate={onRegenerateGuide} />
+      )}
 
       {view === "plain" && (
         <div
@@ -326,10 +462,14 @@ export default function TranscriptPage({ token }) {
   const [videoId,     setVideoId]     = useState(paramId);
   const [loading,     setLoading]     = useState(false);
   const [analyzing,   setAnalyzing]   = useState(false);
+  const [guide,       setGuide]       = useState(null);
+  const [guideLoading, setGuideLoading] = useState(false);
   const [data,        setData]        = useState(null);
   const [errorMsg,    setErrorMsg]    = useState("");
   const [chatOpen,    setChatOpen]    = useState(false);
   const [previewImg,  setPreviewImg]  = useState(null);
+  const autoAnalyzedRef = useRef(new Set());
+  const autoGuidedRef   = useRef(new Set());
 
   const loadTranscript = useCallback(async (idToFetch, silent = false) => {
     const cleanId = (idToFetch || "").trim();
@@ -352,12 +492,47 @@ export default function TranscriptPage({ token }) {
     }
   }, [token, toast]);
 
+  const loadGuide = useCallback(async (idToFetch, force = false) => {
+    const clean = (idToFetch || "").trim();
+    if (!clean) return;
+    setGuideLoading(true);
+    try {
+      const res = await generateGuide(clean, force, token);
+      setGuide(res.guide || null);
+    } catch (e) {
+      if (force) toast.error("Could not generate guide: " + e.message);
+    } finally {
+      setGuideLoading(false);
+    }
+  }, [token, toast]);
+
   useEffect(() => {
     if (paramId) {
       setVideoId(paramId);
+      setGuide(null);
       loadTranscript(paramId, false);
     }
   }, [paramId, loadTranscript]);
+
+  // Auto-generate beginner guide & caption frames once transcript is ready
+  useEffect(() => {
+    const id = data?.video_meta?.video_id || paramId;
+    if (!id || !data?.results) return;
+
+    if (!autoGuidedRef.current.has(id)) {
+      autoGuidedRef.current.add(id);
+      loadGuide(id, false);
+    }
+
+    const rawFrames = data?.video_meta?.frames || [];
+    const needsCaptions = rawFrames.length > 0 && rawFrames.some((f) => !f.caption);
+    if (needsCaptions && !autoAnalyzedRef.current.has(id)) {
+      autoAnalyzedRef.current.add(id);
+      analyzeFrames(id, token)
+        .then(() => loadTranscript(id, true))
+        .catch(() => null);
+    }
+  }, [data, paramId, token, loadGuide, loadTranscript]);
 
   // Auto-poll while transcription is processing
   useEffect(() => {
@@ -502,7 +677,12 @@ export default function TranscriptPage({ token }) {
                 </span>
               </div>
               {data.results ? (
-                <TranscriptBlock data={data} />
+                <TranscriptBlock
+                  data={data}
+                  guide={guide}
+                  guideLoading={guideLoading}
+                  onRegenerateGuide={(force) => loadGuide(activeVideoId, force)}
+                />
               ) : (
                 <div style={{ padding: "40px 20px", textAlign: "center", color: "var(--text-muted)" }}>
                   <Clock size={32} style={{ opacity: 0.4, marginBottom: 10 }} />

@@ -463,6 +463,68 @@ def analyze_video_frames(video_id: str) -> Dict[str, Any]:
     return {"video_id": video_id, "frames": updated_frames, "analyzed": True}
 
 
+def generate_beginner_guide(video_id: str, force: bool = False) -> Dict[str, Any]:
+    """Transform a video transcript + frame captions into a beginner-friendly step-by-step guide."""
+    table = _dynamodb_resource().Table(JOBS_TABLE_NAME)
+    item = table.get_item(Key={"video_id": video_id}).get("Item") or {}
+    if not force and item.get("ai_guide"):
+        return {"video_id": video_id, "guide": item["ai_guide"], "cached": True}
+
+    transcript_uri = item.get("transcript_s3_uri") or get_transcript_uri_for_video(video_id)
+    transcript_text = load_transcript_from_s3(transcript_uri)
+
+    frames = item.get("frames") or []
+    frame_notes = "\n".join(
+        f"- [{f.get('timestamp_sec', '0')}s] {f.get('caption', '')}"
+        for f in frames
+        if f.get("caption")
+    )
+
+    prompt = (
+        "You are a patient, friendly teacher creating a step-by-step guide from a video transcript "
+        "for a complete beginner who has NEVER done this before (for example, someone who has never cooked "
+        "this dish or performed this task).\n\n"
+        "Rewrite the transcript into clear, jargon-free, actionable steps. Explain any assumed techniques simply.\n\n"
+        f"--- TRANSCRIPT ---\n{transcript_text[:8000]}\n--- END TRANSCRIPT ---\n"
+        + (f"\n--- VISUAL FRAME NOTES ---\n{frame_notes}\n" if frame_notes else "")
+        + "\nReturn ONLY valid JSON (no markdown fences) with this exact structure:\n"
+        '{\n'
+        '  "title": "Friendly title for what you will make or learn",\n'
+        '  "overview": "1-2 sentence beginner-friendly summary",\n'
+        '  "prerequisites": ["Item / ingredient 1 with quantity or note", "Item 2"],\n'
+        '  "steps": [\n'
+        '    {"step_number": 1, "title": "Short step title", "instruction": "Clear beginner explanation", "tip": "Optional helpful tip or why this matters"}\n'
+        '  ],\n'
+        '  "beginner_tips": ["Key mistake to avoid or helpful reminder"]\n'
+        '}'
+    )
+
+    response = _get_llm().invoke([HumanMessage(content=prompt)])
+    raw_reply = _extract_reply_text(response.content).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_reply, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    try:
+        guide = json.loads(cleaned)
+        if not isinstance(guide, dict):
+            raise ValueError("Guide JSON is not an object")
+    except Exception:
+        guide = {
+            "title": item.get("filename", "Beginner Guide"),
+            "overview": raw_reply,
+            "prerequisites": [],
+            "steps": [],
+            "beginner_tips": [],
+        }
+
+    if item:
+        table.update_item(
+            Key={"video_id": video_id},
+            UpdateExpression="SET ai_guide = :g",
+            ExpressionAttributeValues={":g": guide},
+        )
+    return {"video_id": video_id, "guide": guide, "cached": False}
+
+
 # ---------------------------------------------------------------------------
 # Main orchestrator: ties S3 transcript + DynamoDB state + Bedrock together
 # ---------------------------------------------------------------------------
@@ -752,6 +814,19 @@ def list_sessions_endpoint(video_id: Optional[str] = None) -> Dict[str, Any]:
 def analyze_frames_endpoint(video_id: str) -> Dict[str, Any]:
     try:
         return analyze_video_frames(video_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (ClientError, BotoCoreError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AWS error: {exc}",
+        ) from exc
+
+
+@app.post("/videos/{video_id}/guide")
+def beginner_guide_endpoint(video_id: str, force: bool = False) -> Dict[str, Any]:
+    try:
+        return generate_beginner_guide(video_id, force=force)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (ClientError, BotoCoreError) as exc:
