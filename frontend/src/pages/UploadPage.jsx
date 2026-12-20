@@ -213,20 +213,28 @@ export default function UploadPage({ userId, orgId, token }) {
               <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
                 <Loader size={36} color="var(--sky)" style={{ animation: "spin 1s linear infinite" }} />
               </div>
-              <p style={{ fontWeight: 600, marginBottom: 20 }}>
-                {phase === "extracting" && "Sampling thumbnail & key frames…"}
-                {phase === "requesting" && "Preparing S3 upload…"}
-                {phase === "uploading"  && `Uploading video & frames… ${progress}%`}
-                {phase === "analyzing"  && "Selecting key visual frames with Gemini…"}
+              <p style={{ fontWeight: 700, fontSize: 15, marginBottom: 14 }}>
+                {phase === "extracting" && "1/4 · Sampling thumbnail & key frames…"}
+                {phase === "requesting" && "2/4 · Preparing secure S3 upload…"}
+                {phase === "uploading"  && `2/4 · Uploading video & frames… ${progress}%`}
+                {phase === "analyzing"  && "3/4 · AI is seeing your video frames…"}
               </p>
               <ProgressBar
                 pct={
-                  phase === "extracting" ? 10
-                  : phase === "requesting" ? 20
-                  : phase === "uploading" ? Math.max(20, progress)
-                  : 95
+                  phase === "extracting" ? 12
+                  : phase === "requesting" ? 22
+                  : phase === "uploading" ? Math.max(22, Math.min(85, progress))
+                  : 92
                 }
               />
+              <div style={{ display: "flex", justifyContent: "center", gap: 16, flexWrap: "wrap", marginTop: 18, fontSize: 12, color: "var(--text-secondary)" }}>
+                <span style={{ color: phase === "extracting" ? "var(--gold)" : "var(--pine-light)" }}>✓ Sample Frames</span>
+                <span style={{ color: phase === "uploading" ? "var(--gold)" : phase === "analyzing" ? "var(--pine-light)" : "var(--text-muted)" }}>
+                  {phase === "analyzing" ? "✓" : "•"} Upload Video
+                </span>
+                <span style={{ color: phase === "analyzing" ? "var(--gold)" : "var(--text-muted)" }}>• AI Seeing Video</span>
+                <span style={{ color: "var(--text-muted)" }}>• AI Hearing &amp; Guide</span>
+              </div>
             </>
           )}
 

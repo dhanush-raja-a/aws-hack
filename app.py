@@ -96,7 +96,7 @@ def active_model_id() -> str:
     return GEMINI_MODEL_ID if LLM_PROVIDER == "gemini" else BEDROCK_MODEL_ID
 
 
-def _gemini_llm() -> Any:
+def _gemini_llm(max_tokens: Optional[int] = None) -> Any:
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or GEMINI_API_KEY
     if not api_key:
         raise RuntimeError(
@@ -108,9 +108,9 @@ def _gemini_llm() -> Any:
         model=GEMINI_MODEL_ID,
         google_api_key=api_key,
         temperature=LLM_TEMPERATURE,
-        max_output_tokens=LLM_MAX_TOKENS,
+        max_output_tokens=max_tokens or LLM_MAX_TOKENS,
         transport="rest",
-        timeout=20,
+        timeout=25,
     )
 
 
@@ -127,9 +127,9 @@ def _bedrock_llm() -> Any:
     )
 
 
-def _get_llm() -> Any:
+def _get_llm(max_tokens: Optional[int] = None) -> Any:
     if LLM_PROVIDER == "gemini":
-        return _gemini_llm()
+        return _gemini_llm(max_tokens=max_tokens)
     if LLM_PROVIDER == "bedrock":
         return _bedrock_llm()
     raise ValueError(f"Unsupported LLM_PROVIDER: '{LLM_PROVIDER}'. Use 'gemini' or 'bedrock'.")
@@ -467,8 +467,14 @@ def generate_beginner_guide(video_id: str, force: bool = False) -> Dict[str, Any
     """Transform a video transcript + frame captions into a beginner-friendly step-by-step guide."""
     table = _dynamodb_resource().Table(JOBS_TABLE_NAME)
     item = table.get_item(Key={"video_id": video_id}).get("Item") or {}
-    if not force and item.get("ai_guide"):
-        return {"video_id": video_id, "guide": item["ai_guide"], "cached": True}
+    cached_guide = item.get("ai_guide")
+    if (
+        not force
+        and isinstance(cached_guide, dict)
+        and cached_guide.get("steps")
+        and not str(cached_guide.get("overview", "")).lstrip().startswith("{")
+    ):
+        return {"video_id": video_id, "guide": cached_guide, "cached": True}
 
     transcript_uri = item.get("transcript_s3_uri") or get_transcript_uri_for_video(video_id)
     transcript_text = load_transcript_from_s3(transcript_uri)
@@ -487,7 +493,7 @@ def generate_beginner_guide(video_id: str, force: bool = False) -> Dict[str, Any
         "Rewrite the transcript into clear, jargon-free, actionable steps. Explain any assumed techniques simply.\n\n"
         f"--- TRANSCRIPT ---\n{transcript_text[:8000]}\n--- END TRANSCRIPT ---\n"
         + (f"\n--- VISUAL FRAME NOTES ---\n{frame_notes}\n" if frame_notes else "")
-        + "\nReturn ONLY valid JSON (no markdown fences) with this exact structure:\n"
+        + "\nReturn ONLY valid JSON (no markdown fences) with this exact structure (keep steps concise, 5-10 steps max):\n"
         '{\n'
         '  "title": "Friendly title for what you will make or learn",\n'
         '  "overview": "1-2 sentence beginner-friendly summary",\n'
@@ -499,24 +505,26 @@ def generate_beginner_guide(video_id: str, force: bool = False) -> Dict[str, Any
         '}'
     )
 
-    response = _get_llm().invoke([HumanMessage(content=prompt)])
+    response = _get_llm(max_tokens=max(LLM_MAX_TOKENS, 2800)).invoke([HumanMessage(content=prompt)])
     raw_reply = _extract_reply_text(response.content).strip()
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_reply, flags=re.IGNORECASE | re.DOTALL).strip()
+    if not cleaned.startswith("{") and "{" in cleaned and "}" in cleaned:
+        cleaned = cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]
 
     try:
         guide = json.loads(cleaned)
-        if not isinstance(guide, dict):
-            raise ValueError("Guide JSON is not an object")
+        if not isinstance(guide, dict) or not guide.get("steps"):
+            raise ValueError("Guide JSON missing steps")
     except Exception:
         guide = {
             "title": item.get("filename", "Beginner Guide"),
-            "overview": raw_reply,
+            "overview": "Could not parse structured steps cleanly. Please click Regenerate.",
             "prerequisites": [],
-            "steps": [],
+            "steps": [{"step_number": 1, "title": "Summary", "instruction": raw_reply[:1500], "tip": ""}],
             "beginner_tips": [],
         }
 
-    if item:
+    if item and guide.get("steps"):
         table.update_item(
             Key={"video_id": video_id},
             UpdateExpression="SET ai_guide = :g",

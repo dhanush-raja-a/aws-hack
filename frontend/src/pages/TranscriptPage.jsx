@@ -15,26 +15,6 @@ function formatTimestamp(secStr) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function WordTimestamp({ item }) {
-  return (
-    <span
-      title={`${item.start_time}s → ${item.end_time}s`}
-      style={{
-        display: "inline",
-        marginRight: 4,
-        cursor: "default",
-        padding: "1px 3px",
-        borderRadius: 3,
-        transition: "background 0.15s",
-      }}
-      onMouseEnter={e => e.currentTarget.style.background = "rgba(74,144,217,0.2)"}
-      onMouseLeave={e => e.currentTarget.style.background = "transparent"}
-    >
-      {item.alternatives?.[0]?.content || ""}
-    </span>
-  );
-}
-
 function BeginnerGuideView({ guide, loading, onRegenerate }) {
   if (loading && !guide) {
     return (
@@ -160,24 +140,19 @@ function BeginnerGuideView({ guide, loading, onRegenerate }) {
 }
 
 function TranscriptBlock({ data, guide, guideLoading, onRegenerateGuide }) {
-  const [view, setView] = useState("guide"); // guide | plain | detailed | raw
+  const [view, setView] = useState("guide"); // guide | plain
 
   if (!data || !data.results) return null;
 
   const plainText = (() => {
     const t = data?.results?.transcripts;
     if (Array.isArray(t) && t[0]?.transcript) return t[0].transcript;
-    return JSON.stringify(data, null, 2);
+    return "";
   })();
-
-  const items = data?.results?.items || [];
-  const words = items.filter(i => i.type === "pronunciation");
 
   const tabs = [
     { id: "guide", label: "AI Beginner Guide" },
     { id: "plain", label: "Transcript" },
-    { id: "detailed", label: "Word Timestamps" },
-    { id: "raw", label: "Raw JSON" },
   ];
 
   return (
@@ -198,9 +173,12 @@ function TranscriptBlock({ data, guide, guideLoading, onRegenerateGuide }) {
           className="btn btn-ghost btn-sm"
           style={{ marginLeft: "auto" }}
           onClick={() => {
-            const blob = new Blob([view === "raw" ? JSON.stringify(data, null, 2) : plainText], { type: "text/plain" });
+            const textToSave = view === "guide" && guide
+              ? `${guide.title || ""}\n\n${guide.overview || ""}\n\nSteps:\n${(guide.steps || []).map((s, i) => `${i + 1}. ${s.title}: ${s.instruction}`).join("\n")}`
+              : plainText;
+            const blob = new Blob([textToSave], { type: "text/plain" });
             const url  = URL.createObjectURL(blob);
-            const a    = document.createElement("a"); a.href = url; a.download = "transcript.txt"; a.click();
+            const a    = document.createElement("a"); a.href = url; a.download = view === "guide" ? "beginner-guide.txt" : "transcript.txt"; a.click();
           }}
         >
           <Download size={14} /> Download
@@ -230,57 +208,11 @@ function TranscriptBlock({ data, guide, guideLoading, onRegenerateGuide }) {
         </div>
       )}
 
-      {view === "detailed" && (
-        <div
-          style={{
-            background: "var(--night)",
-            border: "1px solid var(--border-soft)",
-            borderRadius: "var(--radius)",
-            padding: "20px 24px",
-            fontSize: 14,
-            lineHeight: 1.9,
-            maxHeight: 520,
-            overflowY: "auto",
-          }}
-        >
-          {words.length > 0 ? (
-            <p>{words.map((w, i) => <WordTimestamp key={i} item={w} />)}</p>
-          ) : (
-            <p style={{ color: "var(--text-secondary)" }}>{plainText}</p>
-          )}
-          {words.length > 0 && (
-            <p style={{ marginTop: 16, fontSize: 11, color: "var(--text-muted)" }}>
-              Hover over any word to inspect its timestamp.
-            </p>
-          )}
-        </div>
-      )}
-
-      {view === "raw" && (
-        <pre
-          style={{
-            background: "var(--night)",
-            border: "1px solid var(--border-soft)",
-            borderRadius: "var(--radius)",
-            padding: "20px 24px",
-            fontSize: 12,
-            overflowX: "auto",
-            overflowY: "auto",
-            maxHeight: 520,
-            color: "var(--frost)",
-            lineHeight: 1.6,
-          }}
-        >
-          {JSON.stringify(data, null, 2)}
-        </pre>
-      )}
-
       {/* Stats */}
       <div style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
         {[
-          { label: "Words",     value: words.length || plainText.split(/\s+/).length },
-          { label: "Chars",     value: plainText.length },
-          { label: "Est. mins", value: Math.max(1, Math.round(plainText.split(/\s+/).length / 130)) + "m" },
+          { label: "Words",     value: plainText ? plainText.split(/\s+/).length : 0 },
+          { label: "Est. mins", value: Math.max(1, Math.round((plainText ? plainText.split(/\s+/).length : 0) / 130)) + "m" },
         ].map(s => (
           <div key={s.label} className="card" style={{ padding: "10px 18px", textAlign: "center", flex: 1, minWidth: 80 }}>
             <p style={{ fontSize: 18, fontWeight: 800, color: "var(--sky)" }}>{s.value}</p>
@@ -640,21 +572,31 @@ export default function TranscriptPage({ token }) {
           </div>
         )}
 
-        {/* Processing banner */}
-        {data?.status === "processing" && (
-          <div className="card fade-in" style={{ marginBottom: 24, borderColor: "rgba(240,192,64,0.4)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <Loader size={20} color="var(--gold)" style={{ animation: "spin 1s linear infinite" }} />
-              <div>
-                <p style={{ fontWeight: 700, fontSize: 14, color: "var(--gold)" }}>Transcription in progress…</p>
-                <p style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                  Amazon Transcribe is processing this video (auto-refreshing every 5s). Key frames are already visible on the right.
-                </p>
+        {/* Live AI Pipeline Status */}
+        {data && (
+          <div className="card fade-in" style={{ marginBottom: 22, padding: "14px 18px", borderColor: data.status === "processing" ? "rgba(240,192,64,0.4)" : "var(--border-soft)" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", fontSize: 12 }}>
+                <span className="badge badge-green">1. Video Uploaded</span>
+                <span className={`badge ${data.results ? "badge-green" : "badge-gold"}`}>
+                  {!data.results && <Loader size={11} style={{ animation: "spin 1s linear infinite" }} />}
+                  2. AI Hearing (Transcribe){data.results ? " · Ready" : " · Listening…"}
+                </span>
+                <span className={`badge ${analyzing ? "badge-gold" : displayFrames.some(f => f.caption) ? "badge-green" : "badge-blue"}`}>
+                  {analyzing && <Loader size={11} style={{ animation: "spin 1s linear infinite" }} />}
+                  3. AI Seeing Video{analyzing ? " · Watching…" : displayFrames.some(f => f.caption) ? " · Captioned" : ` · ${displayFrames.length} frames`}
+                </span>
+                <span className={`badge ${guideLoading ? "badge-gold" : guide ? "badge-green" : "badge-muted"}`}>
+                  {guideLoading && <Loader size={11} style={{ animation: "spin 1s linear infinite" }} />}
+                  4. AI Beginner Guide{guideLoading ? " · Writing…" : guide ? " · Ready" : " · Waiting"}
+                </span>
               </div>
+              {data.status === "processing" && (
+                <button className="btn btn-ghost btn-sm" onClick={() => loadTranscript(activeVideoId, false)}>
+                  <RefreshCw size={13} /> Refresh
+                </button>
+              )}
             </div>
-            <button className="btn btn-ghost btn-sm" onClick={() => loadTranscript(activeVideoId, false)}>
-              <RefreshCw size={13} /> Check Now
-            </button>
           </div>
         )}
 
