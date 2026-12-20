@@ -15,7 +15,7 @@ function formatTimestamp(secStr) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function BeginnerGuideView({ guide, loading, onRegenerate }) {
+function BeginnerGuideView({ guide, loading, error, onRegenerate }) {
   if (loading && !guide) {
     return (
       <div style={{ padding: "36px 20px", textAlign: "center", color: "var(--text-secondary)" }}>
@@ -24,6 +24,19 @@ function BeginnerGuideView({ guide, loading, onRegenerate }) {
         <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
           Turning the transcript into simple instructions for a first-timer
         </p>
+      </div>
+    );
+  }
+
+  if (error && !guide) {
+    return (
+      <div style={{ padding: "28px 20px", textAlign: "center" }}>
+        <AlertCircle size={28} color="var(--holly-red-l)" style={{ marginBottom: 10 }} />
+        <p style={{ fontSize: 14, fontWeight: 600, color: "var(--holly-red-l)", marginBottom: 6 }}>Could not generate beginner guide</p>
+        <p style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 14 }}>{error}</p>
+        <button className="btn btn-gold btn-sm" onClick={() => onRegenerate(true)}>
+          <Sparkles size={14} /> Retry Beginner Guide
+        </button>
       </div>
     );
   }
@@ -139,7 +152,7 @@ function BeginnerGuideView({ guide, loading, onRegenerate }) {
   );
 }
 
-function TranscriptBlock({ data, guide, guideLoading, onRegenerateGuide }) {
+function TranscriptBlock({ data, guide, guideLoading, guideError, onRegenerateGuide }) {
   const [view, setView] = useState("guide"); // guide | plain
 
   if (!data || !data.results) return null;
@@ -186,7 +199,7 @@ function TranscriptBlock({ data, guide, guideLoading, onRegenerateGuide }) {
       </div>
 
       {view === "guide" && (
-        <BeginnerGuideView guide={guide} loading={guideLoading} onRegenerate={onRegenerateGuide} />
+        <BeginnerGuideView guide={guide} loading={guideLoading} error={guideError} onRegenerate={onRegenerateGuide} />
       )}
 
       {view === "plain" && (
@@ -396,6 +409,7 @@ export default function TranscriptPage({ token }) {
   const [analyzing,   setAnalyzing]   = useState(false);
   const [guide,       setGuide]       = useState(null);
   const [guideLoading, setGuideLoading] = useState(false);
+  const [guideError,   setGuideError]   = useState("");
   const [data,        setData]        = useState(null);
   const [errorMsg,    setErrorMsg]    = useState("");
   const [chatOpen,    setChatOpen]    = useState(false);
@@ -428,11 +442,13 @@ export default function TranscriptPage({ token }) {
     const clean = (idToFetch || "").trim();
     if (!clean) return;
     setGuideLoading(true);
+    setGuideError("");
     try {
       const res = await generateGuide(clean, force, token);
       setGuide(res.guide || null);
     } catch (e) {
-      if (force) toast.error("Could not generate guide: " + e.message);
+      setGuideError(e.message || "Request failed");
+      toast.error("Could not generate guide: " + e.message);
     } finally {
       setGuideLoading(false);
     }
@@ -623,6 +639,7 @@ export default function TranscriptPage({ token }) {
                   data={data}
                   guide={guide}
                   guideLoading={guideLoading}
+                  guideError={guideError}
                   onRegenerateGuide={(force) => loadGuide(activeVideoId, force)}
                 />
               ) : (
