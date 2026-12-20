@@ -588,6 +588,27 @@ export default function TranscriptPage({ token }) {
           </div>
         )}
 
+        {/* Loading state (fills the gap while fetching transcript & frames) */}
+        {loading && !data && (
+          <div className="card fade-in" style={{ marginBottom: 24, padding: "28px 24px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20 }}>
+              <Loader size={24} color="var(--gold)" style={{ animation: "spin 1s linear infinite", flexShrink: 0 }} />
+              <div>
+                <p style={{ fontSize: 15, fontWeight: 700, color: "var(--snow)" }}>
+                  Loading your video workspace…
+                </p>
+                <p style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  Fetching transcript from S3, key visual frames, and preparing your AI Beginner Guide
+                </p>
+              </div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 16 }}>
+              <div className="skeleton" style={{ height: 220, borderRadius: "var(--radius)" }} />
+              <div className="skeleton" style={{ height: 220, borderRadius: "var(--radius)" }} />
+            </div>
+          </div>
+        )}
+
         {/* Live AI Pipeline Status */}
         {data && (
           <div className="card fade-in" style={{ marginBottom: 22, padding: "14px 18px", borderColor: data.status === "processing" ? "rgba(240,192,64,0.4)" : "var(--border-soft)" }}>
