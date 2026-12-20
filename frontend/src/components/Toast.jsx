@@ -1,4 +1,4 @@
-import { useState, useCallback, createContext, useContext } from "react";
+import { useState, useCallback, useMemo, createContext, useContext } from "react";
 import { CheckCircle, XCircle, Info, X } from "lucide-react";
 
 const ToastContext = createContext(null);
@@ -46,9 +46,9 @@ export function ToastProvider({ children }) {
 /** Call useToast() inside any component to get: toast.success / toast.error / toast.info */
 export function useToast() {
   const push = useContext(ToastContext);
-  return {
+  return useMemo(() => ({
     success: (m, d) => push(m, "success", d),
     error:   (m, d) => push(m, "error",   d),
     info:    (m, d) => push(m, "info",    d),
-  };
+  }), [push]);
 }
