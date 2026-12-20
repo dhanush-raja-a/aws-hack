@@ -264,7 +264,7 @@ export default function AuthPage({ auth }) {
             <Snowflake size={28} color="var(--gold)" style={{ filter: "drop-shadow(0 0 8px rgba(240,192,64,0.6))" }} />
             <span
               style={{
-                fontFamily: "'Playfair Display', serif",
+                fontFamily: "'Plus Jakarta Sans', sans-serif",
                 fontWeight: 800,
                 fontSize: 28,
                 background: "linear-gradient(135deg, var(--snow) 0%, var(--frost) 100%)",

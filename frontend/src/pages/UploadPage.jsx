@@ -1,9 +1,23 @@
 import { useState, useRef } from "react";
-import { Upload, File, CheckCircle, AlertCircle, CloudUpload, Loader, Snowflake } from "lucide-react";
-import { getUploadUrl, uploadToS3 } from "../lib/api";
+import { useNavigate } from "react-router-dom";
+import { Upload, File, CheckCircle, AlertCircle, CloudUpload, Loader, Snowflake, Languages } from "lucide-react";
+import { getUploadUrl, uploadToS3, uploadBlobToS3, analyzeFrames } from "../lib/api";
+import { extractVideoFrames } from "../lib/videoFrames";
 import { useToast } from "../components/Toast";
 
 const ACCEPTED = ["video/mp4", "video/webm", "video/mov", "video/avi", "video/mkv", "video/quicktime"];
+
+const LANGUAGES = [
+  { code: "auto",  label: "Auto-detect (All Languages)" },
+  { code: "en-US", label: "English (US)" },
+  { code: "hi-IN", label: "Hindi (India)" },
+  { code: "ta-IN", label: "Tamil (India)" },
+  { code: "es-ES", label: "Spanish" },
+  { code: "fr-FR", label: "French" },
+  { code: "de-DE", label: "German" },
+  { code: "ko-KR", label: "Korean" },
+  { code: "ja-JP", label: "Japanese" },
+];
 
 function ProgressBar({ pct, color = "var(--sky)" }) {
   return (
@@ -19,13 +33,15 @@ function ProgressBar({ pct, color = "var(--sky)" }) {
   );
 }
 
-export default function UploadPage({ userId }) {
+export default function UploadPage({ userId, orgId, token }) {
   const toast    = useToast();
+  const navigate = useNavigate();
   const inputRef = useRef(null);
 
   const [file,     setFile]     = useState(null);
+  const [language, setLanguage] = useState("auto");
   const [drag,     setDrag]     = useState(false);
-  const [phase,    setPhase]    = useState("idle"); // idle | requesting | uploading | done | error
+  const [phase,    setPhase]    = useState("idle"); // idle | extracting | requesting | uploading | analyzing | done | error
   const [progress, setProgress] = useState(0);
   const [result,   setResult]   = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
@@ -54,23 +70,53 @@ export default function UploadPage({ userId }) {
 
   const handleUpload = async () => {
     if (!file) return;
-    setPhase("requesting");
+    setPhase("extracting");
     setProgress(0);
     setErrorMsg("");
     try {
       const contentType = file.type || "video/mp4";
-      const { upload_url, video_id, s3_key, expires_in } = await getUploadUrl({
-        user_id:      userId,
-        filename:     file.name,
+      const { thumbnailBlob, frames } = await extractVideoFrames(file, 6);
+
+      setPhase("requesting");
+      const {
+        upload_url,
+        video_id,
+        s3_key,
+        expires_in,
+        thumbnail_upload_url,
+        frame_uploads = [],
+      } = await getUploadUrl({
+        user_id: userId,
+        org_id: orgId || "default-org",
+        filename: file.name,
         content_type: contentType,
+        language_code: language,
+        frame_timestamps: frames.map((f) => f.timestamp_sec),
       });
 
       setPhase("uploading");
-      await uploadToS3(upload_url, file, setProgress, contentType);
+      const assetUploads = [];
+      if (thumbnailBlob && thumbnail_upload_url) {
+        assetUploads.push(uploadBlobToS3(thumbnail_upload_url, thumbnailBlob, "image/jpeg").catch(() => null));
+      }
+      for (let i = 0; i < Math.min(frames.length, frame_uploads.length); i++) {
+        assetUploads.push(uploadBlobToS3(frame_uploads[i].upload_url, frames[i].blob, "image/jpeg").catch(() => null));
+      }
+
+      await Promise.all([
+        uploadToS3(upload_url, file, setProgress, contentType),
+        ...assetUploads,
+      ]);
+
+      if (frames.length > 0) {
+        setPhase("analyzing");
+        await analyzeFrames(video_id, token).catch(() => null);
+      }
 
       setPhase("done");
       setResult({ video_id, s3_key, expires_in });
-      toast.success(`Video uploaded! ID: ${video_id}`);
+      toast.success(`Video uploaded! Opening transcript workspace…`);
+      navigate(`/transcript?id=${encodeURIComponent(video_id)}`);
     } catch (e) {
       setPhase("error");
       setErrorMsg(e.message);
@@ -162,15 +208,25 @@ export default function UploadPage({ userId }) {
             </>
           )}
 
-          {(phase === "requesting" || phase === "uploading") && (
+          {(phase === "extracting" || phase === "requesting" || phase === "uploading" || phase === "analyzing") && (
             <>
               <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
                 <Loader size={36} color="var(--sky)" style={{ animation: "spin 1s linear infinite" }} />
               </div>
               <p style={{ fontWeight: 600, marginBottom: 20 }}>
-                {phase === "requesting" ? "Getting upload URL…" : `Uploading… ${progress}%`}
+                {phase === "extracting" && "Sampling thumbnail & key frames…"}
+                {phase === "requesting" && "Preparing S3 upload…"}
+                {phase === "uploading"  && `Uploading video & frames… ${progress}%`}
+                {phase === "analyzing"  && "Selecting key visual frames with Gemini…"}
               </p>
-              <ProgressBar pct={phase === "requesting" ? 5 : progress} />
+              <ProgressBar
+                pct={
+                  phase === "extracting" ? 10
+                  : phase === "requesting" ? 20
+                  : phase === "uploading" ? Math.max(20, progress)
+                  : 95
+                }
+              />
             </>
           )}
 
@@ -198,6 +254,29 @@ export default function UploadPage({ userId }) {
             </>
           )}
         </div>
+
+        {/* Language selector */}
+        {phase === "idle" && (
+          <div className="card" style={{ padding: "16px 20px", marginBottom: 20, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Languages size={18} color="var(--gold)" />
+              <div>
+                <p style={{ fontSize: 13, fontWeight: 600 }}>Spoken Language</p>
+                <p style={{ fontSize: 11, color: "var(--text-muted)" }}>Auto-detect works for all supported languages</p>
+              </div>
+            </div>
+            <select
+              className="input"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              style={{ width: "auto", minWidth: 220, padding: "8px 12px" }}
+            >
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>{l.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Action buttons */}
         <div style={{ display: "flex", gap: 12 }}>

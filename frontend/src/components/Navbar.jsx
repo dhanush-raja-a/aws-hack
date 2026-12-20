@@ -1,11 +1,11 @@
 import { Link, useLocation } from "react-router-dom";
-import { Video, MessageSquare, FileText, LayoutDashboard, LogOut, Snowflake } from "lucide-react";
+import { Video, CloudUpload, FileText, LayoutDashboard, LogOut, Snowflake } from "lucide-react";
 
 const NAV_ITEMS = [
-  { to: "/dashboard",  label: "Dashboard",     icon: LayoutDashboard },
-  { to: "/chat",       label: "Upload & Chat", icon: MessageSquare },
-  { to: "/transcript", label: "Transcript",    icon: FileText },
-  { to: "/history",    label: "History",       icon: Video },
+  { to: "/dashboard",  label: "Home",        icon: LayoutDashboard },
+  { to: "/upload",     label: "Upload",      icon: CloudUpload },
+  { to: "/transcript", label: "Transcript",  icon: FileText },
+  { to: "/history",    label: "History",     icon: Video },
 ];
 
 export default function Navbar({ username, onLogout }) {
@@ -45,9 +45,10 @@ export default function Navbar({ username, onLogout }) {
         </span>
         <span
           style={{
-            fontFamily: "'Playfair Display', serif",
+            fontFamily: "'Plus Jakarta Sans', sans-serif",
             fontWeight: 800,
             fontSize: 20,
+            letterSpacing: "-0.02em",
             background: "linear-gradient(135deg, var(--snow) 0%, var(--frost) 100%)",
             WebkitBackgroundClip: "text",
             WebkitTextFillColor: "transparent",
@@ -55,6 +56,9 @@ export default function Navbar({ username, onLogout }) {
           }}
         >
           Vidoraa
+        </span>
+        <span className="badge badge-gold" style={{ fontSize: 10, padding: "2px 8px" }}>
+          Winter &apos;26
         </span>
       </Link>
 

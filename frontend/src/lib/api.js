@@ -61,16 +61,47 @@ export async function deleteSession(sessionId, token) {
   });
 }
 
+export async function listSessions(videoId, token) {
+  const qs = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
+  return request(`${CHATBOT_BASE}/sessions${qs}`, {
+    headers: authHeader(token),
+  });
+}
+
+export async function analyzeFrames(videoId, token) {
+  return request(`${CHATBOT_BASE}/videos/${encodeURIComponent(videoId)}/analyze-frames`, {
+    method: "POST",
+    headers: authHeader(token),
+  });
+}
+
 // ── Vidoraa Upload API ─────────────────────────────────────────────────────
 
 /**
- * @param {{ user_id: string, filename: string, content_type: string, org_id?: string }} payload
+ * @param {{ user_id: string, filename: string, content_type: string, org_id?: string, language_code?: string, frame_timestamps?: number[] }} payload
  */
 export async function getUploadUrl(payload) {
   return request(`${VIDORAA_BASE}/videos/upload-url`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function uploadBlobToS3(presignedUrl, blob, contentType = "image/jpeg") {
+  const res = await fetch(presignedUrl, {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body: blob,
+  });
+  if (!res.ok) throw new Error(`S3 blob upload failed: ${res.status}`);
+}
+
+export async function listVideos(params = {}) {
+  const qs = new URLSearchParams();
+  if (params.org_id) qs.set("org_id", params.org_id);
+  if (params.user_id) qs.set("user_id", params.user_id);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request(`${VIDORAA_BASE}/videos${suffix}`);
 }
 
 /**

@@ -1,7 +1,19 @@
-import { useState } from "react";
-import { getTranscript } from "../lib/api";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
+import { getTranscript, sendChat, analyzeFrames } from "../lib/api";
 import { useToast } from "../components/Toast";
-import { FileText, Search, Download, ChevronRight, Loader, AlertCircle, Snowflake } from "lucide-react";
+import {
+  FileText, Search, Download, ChevronRight, Loader, AlertCircle,
+  Snowflake, MessageSquare, X, Send, Sparkles, Image as ImageIcon,
+  Globe, RefreshCw, Clock
+} from "lucide-react";
+
+function formatTimestamp(secStr) {
+  const sec = Math.max(0, Math.round(Number(secStr) || 0));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 function WordTimestamp({ item }) {
   return (
@@ -26,10 +38,9 @@ function WordTimestamp({ item }) {
 function TranscriptBlock({ data }) {
   const [view, setView] = useState("plain"); // plain | detailed | raw
 
-  if (!data) return null;
+  if (!data || !data.results) return null;
 
   const plainText = (() => {
-    if (typeof data === "string") return data;
     const t = data?.results?.transcripts;
     if (Array.isArray(t) && t[0]?.transcript) return t[0].transcript;
     return JSON.stringify(data, null, 2);
@@ -41,7 +52,7 @@ function TranscriptBlock({ data }) {
   return (
     <div>
       {/* View toggle */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
+      <div style={{ display: "flex", gap: 8, marginBottom: 18, flexWrap: "wrap" }}>
         {["plain", "detailed", "raw"].map(v => (
           <button
             key={v}
@@ -75,7 +86,7 @@ function TranscriptBlock({ data }) {
             lineHeight: 1.9,
             color: "var(--text-primary)",
             whiteSpace: "pre-wrap",
-            maxHeight: 480,
+            maxHeight: 520,
             overflowY: "auto",
           }}
         >
@@ -92,20 +103,18 @@ function TranscriptBlock({ data }) {
             padding: "20px 24px",
             fontSize: 14,
             lineHeight: 1.9,
-            maxHeight: 480,
+            maxHeight: 520,
             overflowY: "auto",
           }}
         >
           {words.length > 0 ? (
-            <p>
-              {words.map((w, i) => <WordTimestamp key={i} item={w} />)}
-            </p>
+            <p>{words.map((w, i) => <WordTimestamp key={i} item={w} />)}</p>
           ) : (
             <p style={{ color: "var(--text-secondary)" }}>{plainText}</p>
           )}
           {words.length > 0 && (
             <p style={{ marginTop: 16, fontSize: 11, color: "var(--text-muted)" }}>
-              Hover over any word to see its timestamp.
+              Hover over any word to inspect its timestamp.
             </p>
           )}
         </div>
@@ -121,7 +130,7 @@ function TranscriptBlock({ data }) {
             fontSize: 12,
             overflowX: "auto",
             overflowY: "auto",
-            maxHeight: 480,
+            maxHeight: 520,
             color: "var(--frost)",
             lineHeight: 1.6,
           }}
@@ -131,14 +140,14 @@ function TranscriptBlock({ data }) {
       )}
 
       {/* Stats */}
-      <div style={{ display: "flex", gap: 16, marginTop: 16, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
         {[
-          { label: "Words",    value: words.length || plainText.split(/\s+/).length },
-          { label: "Chars",    value: plainText.length },
-          { label: "Est. mins", value: Math.round(plainText.split(/\s+/).length / 130) + "m" },
+          { label: "Words",     value: words.length || plainText.split(/\s+/).length },
+          { label: "Chars",     value: plainText.length },
+          { label: "Est. mins", value: Math.max(1, Math.round(plainText.split(/\s+/).length / 130)) + "m" },
         ].map(s => (
-          <div key={s.label} className="card" style={{ padding: "10px 20px", textAlign: "center", flex: 1, minWidth: 80 }}>
-            <p style={{ fontSize: 20, fontWeight: 800, color: "var(--sky)" }}>{s.value}</p>
+          <div key={s.label} className="card" style={{ padding: "10px 18px", textAlign: "center", flex: 1, minWidth: 80 }}>
+            <p style={{ fontSize: 18, fontWeight: 800, color: "var(--sky)" }}>{s.value}</p>
             <p style={{ fontSize: 11, color: "var(--text-muted)" }}>{s.label}</p>
           </div>
         ))}
@@ -147,51 +156,284 @@ function TranscriptBlock({ data }) {
   );
 }
 
-export default function TranscriptPage({ token }) {
+function ChatDrawer({ open, onClose, videoId, filename, token }) {
   const toast = useToast();
-  const [videoId,  setVideoId]  = useState("");
-  const [loading,  setLoading]  = useState(false);
-  const [data,     setData]     = useState(null);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [sessionId, setSessionId] = useState(null);
+  const [sending, setSending] = useState(false);
+  const bottomRef = useRef(null);
 
-  const fetch = async () => {
-    if (!videoId.trim()) { toast.error("Enter a Video ID first."); return; }
-    setLoading(true);
-    setErrorMsg("");
-    setData(null);
+  useEffect(() => {
+    setMessages([]);
+    setSessionId(null);
+  }, [videoId]);
+
+  useEffect(() => {
+    if (open) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, sending, open]);
+
+  if (!open) return null;
+
+  const handleSend = async (e) => {
+    e?.preventDefault();
+    const text = input.trim();
+    if (!text || sending) return;
+    setInput("");
+    setMessages((prev) => [...prev, { role: "user", content: text }]);
+    setSending(true);
     try {
-      const result = await getTranscript(videoId.trim(), token);
-      setData(result);
-      toast.success("Transcript loaded.");
-    } catch (e) {
-      setErrorMsg(e.message);
-      toast.error("Could not load transcript: " + e.message);
+      const res = await sendChat(
+        { message: text, session_id: sessionId || undefined, video_id: videoId },
+        token
+      );
+      setSessionId(res.session_id);
+      setMessages((prev) => [...prev, { role: "assistant", content: res.reply }]);
+    } catch (err) {
+      toast.error("Chat error: " + err.message);
+      setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${err.message}` }]);
     } finally {
-      setLoading(false);
+      setSending(false);
     }
   };
 
   return (
-    <div className="page-wrapper" style={{ position: "relative", zIndex: 1, padding: "40px 24px 60px" }}>
-      <div style={{ maxWidth: 760, margin: "0 auto" }}>
+    <div
+      style={{
+        position: "fixed",
+        top: 60,
+        right: 0,
+        bottom: 0,
+        width: "min(420px, 100vw)",
+        zIndex: 200,
+        background: "rgba(15, 26, 46, 0.96)",
+        backdropFilter: "blur(20px)",
+        borderLeft: "1px solid var(--border)",
+        boxShadow: "-8px 0 40px rgba(0,0,0,0.5)",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      {/* Header */}
+      <div
+        style={{
+          padding: "14px 18px",
+          borderBottom: "1px solid var(--border-soft)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Sparkles size={16} color="var(--gold)" />
+            <span style={{ fontWeight: 700, fontSize: 14 }}>Multimodal Video AI</span>
+          </div>
+          <p style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            Sees transcript + key frames · {filename || videoId}
+          </p>
+        </div>
+        <button className="btn btn-ghost btn-sm" onClick={onClose} style={{ padding: "6px 8px" }} title="Close chat">
+          <X size={16} />
+        </button>
+      </div>
+
+      {/* Messages */}
+      <div style={{ flex: 1, overflowY: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+        {messages.length === 0 && (
+          <div style={{ textAlign: "center", padding: "36px 12px", color: "var(--text-muted)" }}>
+            <MessageSquare size={32} style={{ opacity: 0.35, marginBottom: 10 }} />
+            <p style={{ fontSize: 13, marginBottom: 12 }}>Ask anything about what is said or shown in this video.</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {[
+                "Summarize the key steps in this video",
+                "What is shown visually in the key frames?",
+              ].map((q) => (
+                <button
+                  key={q}
+                  className="btn btn-ghost btn-sm"
+                  style={{ fontSize: 12, justifyContent: "flex-start" }}
+                  onClick={() => setInput(q)}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {messages.map((m, i) => (
+          <div
+            key={i}
+            style={{
+              alignSelf: m.role === "user" ? "flex-end" : "flex-start",
+              maxWidth: "85%",
+              padding: "10px 14px",
+              borderRadius: 12,
+              fontSize: 13,
+              lineHeight: 1.55,
+              whiteSpace: "pre-wrap",
+              background: m.role === "user" ? "var(--sky-deep)" : "var(--panel)",
+              border: m.role === "user" ? "none" : "1px solid var(--border-soft)",
+            }}
+          >
+            {m.content}
+          </div>
+        ))}
+
+        {sending && (
+          <div style={{ alignSelf: "flex-start", background: "var(--panel)", borderRadius: 12, padding: "10px 14px", display: "flex", gap: 5 }}>
+            <span className="typing-dot" />
+            <span className="typing-dot" />
+            <span className="typing-dot" />
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Input */}
+      <form
+        onSubmit={handleSend}
+        style={{
+          padding: 12,
+          borderTop: "1px solid var(--border-soft)",
+          display: "flex",
+          gap: 8,
+          background: "var(--midnight)",
+        }}
+      >
+        <input
+          className="input"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="Ask about transcript or frames…"
+          style={{ padding: "9px 12px", fontSize: 13 }}
+        />
+        <button className="btn btn-gold btn-sm" type="submit" disabled={sending || !input.trim()}>
+          <Send size={14} />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export default function TranscriptPage({ token }) {
+  const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const paramId = searchParams.get("id") || "";
+
+  const [videoId,     setVideoId]     = useState(paramId);
+  const [loading,     setLoading]     = useState(false);
+  const [analyzing,   setAnalyzing]   = useState(false);
+  const [data,        setData]        = useState(null);
+  const [errorMsg,    setErrorMsg]    = useState("");
+  const [chatOpen,    setChatOpen]    = useState(false);
+  const [previewImg,  setPreviewImg]  = useState(null);
+
+  const loadTranscript = useCallback(async (idToFetch, silent = false) => {
+    const cleanId = (idToFetch || "").trim();
+    if (!cleanId) {
+      if (!silent) toast.error("Enter a Video ID first.");
+      return;
+    }
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg("");
+    }
+    try {
+      const result = await getTranscript(cleanId, token);
+      setData(result);
+    } catch (e) {
+      setErrorMsg(e.message);
+      if (!silent) toast.error("Could not load transcript: " + e.message);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [token, toast]);
+
+  useEffect(() => {
+    if (paramId) {
+      setVideoId(paramId);
+      loadTranscript(paramId, false);
+    }
+  }, [paramId, loadTranscript]);
+
+  // Auto-poll while transcription is processing
+  useEffect(() => {
+    if (data?.status !== "processing" || !paramId) return undefined;
+    const timer = setInterval(() => {
+      loadTranscript(paramId, true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [data?.status, paramId, loadTranscript]);
+
+  const handleSearch = () => {
+    const clean = videoId.trim();
+    if (!clean) { toast.error("Enter a Video ID first."); return; }
+    setSearchParams({ id: clean });
+    loadTranscript(clean, false);
+  };
+
+  const handleAnalyzeFrames = async () => {
+    const clean = (data?.video_meta?.video_id || videoId).trim();
+    if (!clean) return;
+    setAnalyzing(true);
+    try {
+      await analyzeFrames(clean, token);
+      await loadTranscript(clean, true);
+      toast.success("Key frames analyzed with Gemini!");
+    } catch (e) {
+      toast.error("Frame analysis failed: " + e.message);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const meta = data?.video_meta;
+  const frames = meta?.frames || [];
+  const keyframes = frames.filter((f) => f.is_keyframe !== false);
+  const displayFrames = keyframes.length > 0 ? keyframes : frames;
+  const activeVideoId = meta?.video_id || paramId;
+
+  return (
+    <div className="page-wrapper" style={{ position: "relative", zIndex: 1, padding: "36px 24px 96px" }}>
+      <div style={{ maxWidth: 1120, margin: "0 auto" }}>
 
         {/* Header */}
-        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 32 }}>
-          <div style={{ background: "rgba(240,192,64,0.12)", border: "1px solid rgba(240,192,64,0.3)", padding: 10, borderRadius: "var(--radius)" }}>
-            <FileText size={22} color="var(--gold)" />
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 16, marginBottom: 24 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ background: "rgba(240,192,64,0.12)", border: "1px solid rgba(240,192,64,0.3)", padding: 10, borderRadius: "var(--radius)" }}>
+              <FileText size={22} color="var(--gold)" />
+            </div>
+            <div>
+              <h1 style={{ fontSize: 24, fontWeight: 800 }}>
+                {meta?.filename || "Transcript & Key Frames"}
+              </h1>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
+                <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+                  Transcript + AI-selected visual frames
+                </span>
+                {meta?.detected_language && (
+                  <span className="badge badge-blue" style={{ fontSize: 10 }}>
+                    <Globe size={10} /> {meta.detected_language}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
-          <div>
-            <h1 style={{ fontSize: 24, fontWeight: 800 }}>Transcript Viewer</h1>
-            <p style={{ fontSize: 13, color: "var(--text-secondary)" }}>
-              Fetch AWS Transcribe output from S3 for any video
-            </p>
-          </div>
+
+          {activeVideoId && (
+            <button className="btn btn-gold btn-sm" onClick={() => setChatOpen(true)}>
+              <MessageSquare size={14} /> Ask AI about Video
+            </button>
+          )}
         </div>
 
         {/* Search bar */}
         <div
           className="card"
-          style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 28, flexWrap: "wrap" }}
+          style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 24, flexWrap: "wrap", padding: "16px 20px" }}
         >
           <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
             <Search size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
@@ -200,50 +442,212 @@ export default function TranscriptPage({ token }) {
               style={{ paddingLeft: 38 }}
               value={videoId}
               onChange={e => setVideoId(e.target.value)}
-              onKeyDown={e => e.key === "Enter" && fetch()}
-              placeholder="e.g. vid_ea6dc894fd18"
+              onKeyDown={e => e.key === "Enter" && handleSearch()}
+              placeholder="Enter Video ID (e.g. vid_847cc4c71a84)"
             />
           </div>
-          <button className="btn btn-gold" onClick={fetch} disabled={loading} style={{ minWidth: 140 }}>
-            {loading ? <><Loader size={15} style={{ animation: "spin 1s linear infinite" }} /> Loading…</> : <><ChevronRight size={15} /> Load Transcript</>}
+          <button className="btn btn-primary" onClick={handleSearch} disabled={loading} style={{ minWidth: 140 }}>
+            {loading ? <><Loader size={15} style={{ animation: "spin 1s linear infinite" }} /> Loading…</> : <><ChevronRight size={15} /> Load Workspace</>}
           </button>
         </div>
 
-        {/* Result */}
+        {/* Error */}
         {errorMsg && (
           <div
             className="card fade-in"
-            style={{ background: "rgba(59,20,20,0.5)", borderColor: "rgba(192,57,43,0.4)", display: "flex", gap: 12, alignItems: "flex-start" }}
+            style={{ background: "rgba(59,20,20,0.5)", borderColor: "rgba(192,57,43,0.4)", display: "flex", gap: 12, alignItems: "flex-start", marginBottom: 24 }}
           >
             <AlertCircle size={20} color="var(--holly-red-l)" style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
-              <p style={{ fontWeight: 600, color: "var(--holly-red-l)", marginBottom: 4 }}>Transcript not found</p>
+              <p style={{ fontWeight: 600, color: "var(--holly-red-l)", marginBottom: 4 }}>Could not load video</p>
               <p style={{ fontSize: 13, color: "var(--text-secondary)" }}>{errorMsg}</p>
-              <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
-                Make sure the video was uploaded and transcription has completed (usually 1–3 minutes).
-              </p>
             </div>
           </div>
         )}
 
-        {data && (
-          <div className="card fade-in">
-            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
-              <Snowflake size={16} color="var(--gold)" />
-              <span style={{ fontWeight: 700, fontSize: 15 }}>Transcript for <code style={{ color: "var(--frost)" }}>{videoId}</code></span>
+        {/* Processing banner */}
+        {data?.status === "processing" && (
+          <div className="card fade-in" style={{ marginBottom: 24, borderColor: "rgba(240,192,64,0.4)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <Loader size={20} color="var(--gold)" style={{ animation: "spin 1s linear infinite" }} />
+              <div>
+                <p style={{ fontWeight: 700, fontSize: 14, color: "var(--gold)" }}>Transcription in progress…</p>
+                <p style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  Amazon Transcribe is processing this video (auto-refreshing every 5s). Key frames are already visible on the right.
+                </p>
+              </div>
             </div>
-            <TranscriptBlock data={data} />
+            <button className="btn btn-ghost btn-sm" onClick={() => loadTranscript(activeVideoId, false)}>
+              <RefreshCw size={13} /> Check Now
+            </button>
+          </div>
+        )}
+
+        {/* Main 2-column workspace: Transcript + Key Frames */}
+        {data && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: displayFrames.length > 0 ? "minmax(0, 1.45fr) minmax(280px, 1fr)" : "1fr",
+              gap: 22,
+              alignItems: "start",
+            }}
+          >
+            {/* Left: Transcript */}
+            <div className="card fade-in">
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 18 }}>
+                <Snowflake size={16} color="var(--gold)" />
+                <span style={{ fontWeight: 700, fontSize: 15 }}>
+                  Transcript · <code style={{ color: "var(--frost)" }}>{activeVideoId}</code>
+                </span>
+              </div>
+              {data.results ? (
+                <TranscriptBlock data={data} />
+              ) : (
+                <div style={{ padding: "40px 20px", textAlign: "center", color: "var(--text-muted)" }}>
+                  <Clock size={32} style={{ opacity: 0.4, marginBottom: 10 }} />
+                  <p style={{ fontSize: 13 }}>Waiting for transcript from S3…</p>
+                </div>
+              )}
+            </div>
+
+            {/* Right: Key Visual Frames */}
+            {displayFrames.length > 0 && (
+              <div className="card fade-in">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 16 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <ImageIcon size={16} color="var(--gold)" />
+                    <span style={{ fontWeight: 700, fontSize: 15 }}>Key Visual Frames</span>
+                  </div>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleAnalyzeFrames}
+                    disabled={analyzing}
+                    style={{ fontSize: 11, padding: "5px 10px" }}
+                  >
+                    <Sparkles size={12} color="var(--gold)" /> {analyzing ? "Analyzing…" : "AI Captions"}
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 14, maxHeight: 620, overflowY: "auto", paddingRight: 4 }}>
+                  {displayFrames.map((f) => (
+                    <div
+                      key={f.index}
+                      onClick={() => setPreviewImg(f)}
+                      style={{
+                        background: "var(--night)",
+                        border: "1px solid var(--border-soft)",
+                        borderRadius: "var(--radius)",
+                        overflow: "hidden",
+                        cursor: "pointer",
+                        transition: "border-color 0.2s",
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--frost)"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border-soft)"; }}
+                    >
+                      <div style={{ position: "relative", aspectRatio: "16 / 9", background: "#090f1c" }}>
+                        <img
+                          src={f.url}
+                          alt={f.caption || `Frame at ${f.timestamp_sec}s`}
+                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        />
+                        <span
+                          className="badge badge-gold mono"
+                          style={{ position: "absolute", bottom: 8, left: 8, fontSize: 10, background: "rgba(11,17,32,0.85)" }}
+                        >
+                          {formatTimestamp(f.timestamp_sec)}
+                        </span>
+                      </div>
+                      {f.caption && (
+                        <p style={{ padding: "10px 12px", fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+                          {f.caption}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {!data && !errorMsg && !loading && (
           <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-muted)" }}>
             <FileText size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
-            <p style={{ fontSize: 15 }}>Enter a Video ID to load its transcript</p>
+            <p style={{ fontSize: 15 }}>Enter a Video ID or click a video from Home to open its workspace</p>
             <p style={{ fontSize: 12, marginTop: 8 }}>Transcripts are stored in <code>s3://vidoraa/transcripts/</code></p>
           </div>
         )}
       </div>
+
+      {/* Floating docked Chat icon */}
+      {activeVideoId && !chatOpen && (
+        <button
+          className="btn btn-gold"
+          onClick={() => setChatOpen(true)}
+          style={{
+            position: "fixed",
+            bottom: 24,
+            right: 24,
+            zIndex: 150,
+            borderRadius: 999,
+            padding: "13px 20px",
+            boxShadow: "0 8px 32px rgba(240,192,64,0.35)",
+          }}
+        >
+          <MessageSquare size={18} /> Ask AI
+        </button>
+      )}
+
+      {/* Slide-over Multimodal Chat Drawer */}
+      <ChatDrawer
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        videoId={activeVideoId}
+        filename={meta?.filename}
+        token={token}
+      />
+
+      {/* Frame Lightbox */}
+      {previewImg && (
+        <div
+          onClick={() => setPreviewImg(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 300,
+            background: "rgba(5, 10, 20, 0.86)",
+            backdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 24,
+          }}
+        >
+          <div
+            className="card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: 820, width: "100%", padding: 16 }}
+          >
+            <img
+              src={previewImg.url}
+              alt={previewImg.caption || "Key frame"}
+              style={{ width: "100%", borderRadius: "var(--radius)", maxHeight: "70vh", objectFit: "contain" }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, gap: 12 }}>
+              <div>
+                <span className="badge badge-gold mono" style={{ marginRight: 8 }}>
+                  {formatTimestamp(previewImg.timestamp_sec)}
+                </span>
+                <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+                  {previewImg.caption || "Extracted key frame"}
+                </span>
+              </div>
+              <button className="btn btn-ghost btn-sm" onClick={() => setPreviewImg(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>

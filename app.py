@@ -10,8 +10,10 @@ Run locally:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -198,6 +200,44 @@ def get_transcript_uri_for_video(video_id: str) -> str:
     return f"s3://{S3_BUCKET_NAME}/transcripts/{video_id}.json"
 
 
+def _load_frame_images(video_id: str, max_frames: int = 5) -> List[Dict[str, Any]]:
+    """Fetch keyframe JPEGs from S3 for a video_id and return base64-encoded payloads."""
+    try:
+        table = _dynamodb_resource().Table(JOBS_TABLE_NAME)
+        item = table.get_item(Key={"video_id": video_id}).get("Item") or {}
+    except Exception:
+        return []
+
+    raw_frames = item.get("frames") or []
+    if not raw_frames:
+        return []
+
+    keyframes = [f for f in raw_frames if f.get("is_keyframe", True)]
+    selected = (keyframes or raw_frames)[:max_frames]
+
+    s3 = _s3_client()
+    loaded: List[Dict[str, Any]] = []
+    for f in selected:
+        s3_key = f.get("s3_key")
+        if not s3_key:
+            continue
+        try:
+            obj = s3.get_object(Bucket=S3_BUCKET_NAME, Key=s3_key)
+            raw_bytes = obj["Body"].read()
+            loaded.append(
+                {
+                    "index": int(f.get("index", len(loaded))),
+                    "timestamp_sec": str(f.get("timestamp_sec", "0")),
+                    "caption": str(f.get("caption", "")),
+                    "s3_key": s3_key,
+                    "b64": base64.b64encode(raw_bytes).decode("ascii"),
+                }
+            )
+        except Exception:
+            continue
+    return loaded
+
+
 # ---------------------------------------------------------------------------
 # DynamoDB chat state helpers (chat_table, partition key: session_id)
 # ---------------------------------------------------------------------------
@@ -243,6 +283,31 @@ def delete_session(session_id: str) -> None:
     table.delete_item(Key={"session_id": session_id})
 
 
+def list_sessions(video_id: Optional[str] = None, limit: int = 40) -> List[Dict[str, Any]]:
+    """List recent chat sessions from chat_table."""
+    table = _dynamodb_resource().Table(CHAT_TABLE_NAME)
+    items = table.scan().get("Items", [])
+    if video_id:
+        items = [i for i in items if i.get("video_id") == video_id]
+    items.sort(key=lambda x: str(x.get("updated_at", "")), reverse=True)
+
+    summaries: List[Dict[str, Any]] = []
+    for item in items[:limit]:
+        msgs = item.get("messages") or []
+        first_user = next((m.get("content", "") for m in msgs if m.get("role") == "user"), "")
+        preview = (first_user[:117] + "...") if len(first_user) > 120 else first_user
+        summaries.append(
+            {
+                "session_id": item.get("session_id"),
+                "video_id": item.get("video_id"),
+                "updated_at": item.get("updated_at", ""),
+                "turn_count": len(msgs) // 2,
+                "preview": preview,
+            }
+        )
+    return summaries
+
+
 # ---------------------------------------------------------------------------
 # LLM chat helper (Gemini by default, Bedrock optional)
 # ---------------------------------------------------------------------------
@@ -266,13 +331,25 @@ def ask_llm(
     user_message: str,
     transcript_text: Optional[str] = None,
     history: Optional[List[Dict[str, str]]] = None,
+    frame_images: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Send transcript context, chat history, and user message to the active LLM."""
+    """Send transcript context, optional keyframe images, chat history, and user message to the active LLM."""
     system_content = SYSTEM_PROMPT
     if transcript_text:
         system_content = (
             f"{SYSTEM_PROMPT}\n\n"
             f"--- VIDEO TRANSCRIPT ---\n{transcript_text}\n--- END TRANSCRIPT ---"
+        )
+    if frame_images:
+        frame_lines = [
+            f"- Frame #{f['index']} at {f['timestamp_sec']}s"
+            + (f": {f['caption']}" if f.get("caption") else "")
+            for f in frame_images
+        ]
+        system_content += (
+            "\n\n--- VIDEO KEYFRAMES (attached as images) ---\n"
+            + "\n".join(frame_lines)
+            + "\nUse these visual frames together with the transcript to answer questions about what appears on screen."
         )
 
     lc_messages: List[BaseMessage] = [SystemMessage(content=system_content)]
@@ -286,13 +363,104 @@ def ask_llm(
         elif role == "assistant":
             lc_messages.append(AIMessage(content=content))
 
-    lc_messages.append(HumanMessage(content=user_message))
+    if frame_images:
+        content_blocks: List[Dict[str, Any]] = [{"type": "text", "text": user_message}]
+        for f in frame_images:
+            content_blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{f['b64']}"},
+                }
+            )
+        lc_messages.append(HumanMessage(content=content_blocks))
+    else:
+        lc_messages.append(HumanMessage(content=user_message))
+
     response = _get_llm().invoke(lc_messages)
     return _extract_reply_text(response.content)
 
 
 # Backwards-compatible alias
 ask_bedrock = ask_llm
+
+
+def analyze_video_frames(video_id: str) -> Dict[str, Any]:
+    """Use multimodal Gemini to pick the most informative keyframes and generate captions."""
+    table = _dynamodb_resource().Table(JOBS_TABLE_NAME)
+    item = table.get_item(Key={"video_id": video_id}).get("Item")
+    if not item:
+        raise FileNotFoundError(f"Video '{video_id}' not found.")
+
+    raw_frames = item.get("frames") or []
+    if not raw_frames:
+        return {"video_id": video_id, "frames": [], "analyzed": False}
+
+    frame_images = _load_frame_images(video_id, max_frames=8)
+    if not frame_images:
+        return {"video_id": video_id, "frames": raw_frames, "analyzed": False}
+
+    transcript_text: Optional[str] = None
+    try:
+        uri = get_transcript_uri_for_video(video_id)
+        transcript_text = load_transcript_from_s3(uri)[:3000]
+    except Exception:
+        transcript_text = None
+
+    frame_desc = "\n".join(
+        f"- index={f['index']}, timestamp_sec={f['timestamp_sec']}" for f in frame_images
+    )
+    prompt = (
+        "You are analyzing video frames to help viewers understand unclear or visual steps.\n"
+        f"Frames provided in order:\n{frame_desc}\n\n"
+        + (f"Transcript excerpt:\n{transcript_text}\n\n" if transcript_text else "")
+        + "Return ONLY a valid JSON array (no markdown fences) with one object per frame:\n"
+        '[{"index": 0, "is_keyframe": true, "caption": "Short 1-sentence visual description"}]\n'
+        "Set is_keyframe=true for the 3-5 most informative/visually distinct frames, and false for redundant ones."
+    )
+
+    content_blocks: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for f in frame_images:
+        content_blocks.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{f['b64']}"},
+            }
+        )
+
+    response = _get_llm().invoke([HumanMessage(content=content_blocks)])
+    raw_reply = _extract_reply_text(response.content).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_reply, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    parsed_by_idx: Dict[int, Dict[str, Any]] = {}
+    try:
+        arr = json.loads(cleaned)
+        if isinstance(arr, list):
+            for entry in arr:
+                if isinstance(entry, dict) and "index" in entry:
+                    parsed_by_idx[int(entry["index"])] = entry
+    except Exception:
+        pass
+
+    updated_frames: List[Dict[str, Any]] = []
+    for f in raw_frames:
+        idx = int(f.get("index", len(updated_frames)))
+        ai_info = parsed_by_idx.get(idx, {})
+        updated_frames.append(
+            {
+                "index": idx,
+                "timestamp_sec": str(f.get("timestamp_sec", "0")),
+                "s3_key": f.get("s3_key", ""),
+                "caption": str(ai_info.get("caption") or f.get("caption") or ""),
+                "is_keyframe": bool(ai_info["is_keyframe"]) if "is_keyframe" in ai_info else True,
+            }
+        )
+
+    table.update_item(
+        Key={"video_id": video_id},
+        UpdateExpression="SET frames = :f",
+        ExpressionAttributeValues={":f": updated_frames},
+    )
+    return {"video_id": video_id, "frames": updated_frames, "analyzed": True}
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +474,7 @@ def chat_with_video(
     video_id: Optional[str] = None,
     transcript_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Handle one chat turn using S3 transcript context, DynamoDB history, and Bedrock."""
+    """Handle one chat turn using S3 transcript context, keyframes, DynamoDB history, and Gemini."""
     resolved_session_id = session_id or str(uuid4())
     existing = get_session(resolved_session_id) or {}
     history: List[Dict[str, str]] = list(existing.get("messages", []))
@@ -316,14 +484,21 @@ def chat_with_video(
     if not transcript_source and resolved_video_id:
         transcript_source = get_transcript_uri_for_video(resolved_video_id)
 
-    transcript_text = (
-        load_transcript_from_s3(transcript_source) if transcript_source else None
-    )
+    frame_images = _load_frame_images(resolved_video_id) if resolved_video_id else []
+
+    transcript_text: Optional[str] = None
+    if transcript_source:
+        try:
+            transcript_text = load_transcript_from_s3(transcript_source)
+        except FileNotFoundError:
+            if not frame_images:
+                raise
 
     reply = ask_llm(
         user_message=message,
         transcript_text=transcript_text,
         history=history,
+        frame_images=frame_images,
     )
 
     now = _utc_now()
@@ -560,6 +735,30 @@ def get_chat_endpoint(session_id: str) -> Dict[str, Any]:
 def delete_chat_endpoint(session_id: str) -> Dict[str, Any]:
     delete_session(session_id)
     return {"session_id": session_id, "deleted": True}
+
+
+@app.get("/sessions")
+def list_sessions_endpoint(video_id: Optional[str] = None) -> Dict[str, Any]:
+    try:
+        return {"sessions": list_sessions(video_id=video_id)}
+    except (ClientError, BotoCoreError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AWS error: {exc}",
+        ) from exc
+
+
+@app.post("/videos/{video_id}/analyze-frames")
+def analyze_frames_endpoint(video_id: str) -> Dict[str, Any]:
+    try:
+        return analyze_video_frames(video_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (ClientError, BotoCoreError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AWS error: {exc}",
+        ) from exc
 
 
 # AWS Lambda handler (configure Lambda handler as "app.handler")
